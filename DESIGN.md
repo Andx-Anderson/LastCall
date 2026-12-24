@@ -94,6 +94,23 @@ the user can see, so it gets the final word on whether an app is finished.
 **Residual risk.** If AX ever reads empty at the same moment the window server does, while windows
 really exist, nothing catches it. A non-zero quit delay re-checks and would; the default is `0`.
 
+## Discord Phoenix covers its own close button
+
+Measured 2026-12-12 on macOS 27, Discord Phoenix 2.0.101321 (the Rust rewrite).
+
+Phoenix keeps the native traffic lights (the window still lists `AXCloseButton` at 8,41, 16x16),
+but draws its content view over them. `AXUIElementCopyElementAtPosition` on the red button
+answers with that content view, role `AXUnknown`, so the subrole check never matched and no
+close was ever seen. The window-count rule was fine: once triggered, Phoenix reads
+`before=1 after=1 onScreen=0`, the same hide-not-destroy shape as old Discord.
+
+Fix: when the hit element is not a close button, take its `AXWindow`, read that window's
+`AXCloseButton` frame, and trigger if the click is inside it. Minimize and zoom have their own
+frames, so they never match.
+
+Also seen: `NSWorkspace.frontmostApplication` returned pid `-1` with Phoenix frontmost, which
+made Cmd+W a no-op. A pid below 1 now falls back to the AX focused application.
+
 ## Constraints worth keeping
 
 - **Ambiguity means do nothing.** The only action is terminating an app.

@@ -103,8 +103,8 @@ final class Engine {
             // Only the key identity and modifier flags are read; nothing is recorded.
             guard event.flags.contains(.maskCommand),
                   event.getIntegerValueField(.keyboardEventKeycode) == 13 else { return }  // 13 = W
-            guard let app = NSWorkspace.shared.frontmostApplication else { return }
-            schedule(pid: app.processIdentifier)
+            guard let pid = frontmostPid() else { return }
+            schedule(pid: pid)
 
         default:
             return
@@ -125,10 +125,50 @@ final class Engine {
                                                Float(point.x), Float(point.y), &element) == .success,
               let el = element else { return nil }
         var sub: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(el, kAXSubroleAttribute as CFString, &sub) == .success,
-              let subrole = sub as? String, subrole == kAXCloseButtonSubrole as String else { return nil }
+        let isClose = AXUIElementCopyAttributeValue(el, kAXSubroleAttribute as CFString, &sub) == .success
+            && (sub as? String) == kAXCloseButtonSubrole as String
+        guard isClose || pointIsOnWindowCloseButton(point, hit: el) else { return nil }
         var pid: pid_t = 0
         guard AXUIElementGetPid(el, &pid) == .success else { return nil }
+        return pid
+    }
+
+    /// Discord Phoenix draws its content view over the real traffic lights, so the
+    /// hit test answers with that view (AXUnknown) even when the click lands on the
+    /// red button. The window still lists its native close button, so ask the window
+    /// and compare frames. Minimize and zoom have frames of their own and never match.
+    private func pointIsOnWindowCloseButton(_ point: CGPoint, hit: AXUIElement) -> Bool {
+        var win: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(hit, kAXWindowAttribute as CFString, &win) == .success,
+              let w = win, CFGetTypeID(w) == AXUIElementGetTypeID() else { return false }
+        var btn: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(w as! AXUIElement, kAXCloseButtonAttribute as CFString, &btn) == .success,
+              let b = btn, CFGetTypeID(b) == AXUIElementGetTypeID(),
+              let frame = frame(of: b as! AXUIElement) else { return false }
+        return frame.contains(point)
+    }
+
+    private func frame(of el: AXUIElement) -> CGRect? {
+        var pos: CFTypeRef?, size: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(el, kAXPositionAttribute as CFString, &pos) == .success,
+              AXUIElementCopyAttributeValue(el, kAXSizeAttribute as CFString, &size) == .success,
+              let p = pos, let z = size,
+              CFGetTypeID(p) == AXValueGetTypeID(), CFGetTypeID(z) == AXValueGetTypeID() else { return nil }
+        var origin = CGPoint.zero, extent = CGSize.zero
+        guard AXValueGetValue(p as! AXValue, .cgPoint, &origin),
+              AXValueGetValue(z as! AXValue, .cgSize, &extent) else { return nil }
+        return CGRect(origin: origin, size: extent)
+    }
+
+    /// NSWorkspace answered pid -1 for Discord Phoenix on Cmd+W, so fall back to
+    /// asking Accessibility which app has focus.
+    private func frontmostPid() -> pid_t? {
+        if let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier, pid > 0 { return pid }
+        var app: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(systemWide, kAXFocusedApplicationAttribute as CFString, &app) == .success,
+              let a = app, CFGetTypeID(a) == AXUIElementGetTypeID() else { return nil }
+        var pid: pid_t = 0
+        guard AXUIElementGetPid(a as! AXUIElement, &pid) == .success, pid > 0 else { return nil }
         return pid
     }
 
